@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Solutions Assembler</title>
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Caveat:wght@600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<link rel="stylesheet" href="style.css">
+<style>
+/* ── Canvas (override style.css defaults) ────────────────────────── */
+#canvas {
+  margin-top: 52px;
+  padding: 24px;
+  gap: 24px;
+  background: #f0f0f0;
+}
+
+/* ── Output page ─────────────────────────────────────────────────── */
+.asm-page {
+  width: 8.5in;
+  height: 11in;
+  background: #fff;
+  box-shadow: 0 2px 10px rgba(0,0,0,.2);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  flex-shrink: 0;
+  padding: 0.35in;
+  box-sizing: border-box;
+}
+
+/* ── Plain text header ───────────────────────────────────────────── */
+.asm-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #e0e0e0;
+  flex-shrink: 0;
+}
+.asm-header-grade {
+  font-family: 'Lexend', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1c4587;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.asm-header-lesson {
+  font-family: 'Roboto', sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: #980000;
+}
+
+/* ── 2×2 grid (fills all remaining page height) ─────────────────── */
+.asm-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 16px;
+  padding: 12px;
+  background: #fff;
+  min-height: 0;
+}
+
+/* ── 1-up layout: image TL, solutions TR + full bottom ───────────── */
+.asm-layout-1 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 16px;
+  padding: 12px;
+}
+.asm-solutions-tr {
+  background: #fff;
+  padding: 0.1in;
+  overflow: hidden;
+  grid-column: 2;
+  grid-row: 1;
+}
+.asm-solutions-bottom {
+  background: #fff;
+  padding: 0.1in;
+  overflow: hidden;
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+.asm-cell {
+  aspect-ratio: 8.5 / 11;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+}
+.asm-cell canvas,
+.asm-cell img.page-img {
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  display: block;
+  border: 1px solid #c8d0dc;
+  border-radius: 3px;
+}
+.asm-cell .pdf-placeholder {
+  font-size: 11px;
+  color: #aaa;
+  font-family: 'Roboto', sans-serif;
+  text-align: center;
+  padding: 8px;
+}
+
+/* ── Solutions content — inside strip (4-up) or grid cell (3/2/1-up) */
+.asm-solutions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+/* ── Solution cell inside grid (no border, unlike image cells) ───── */
+.asm-solutions-cell {
+  background: #fff;
+  overflow: hidden;
+  padding: 0.1in;
+}
+
+/* ── Problem group and entry lines ──────────────────────────────── */
+.asm-prob-group {
+  margin-bottom: 4px;
+}
+.asm-entry-line {
+  display: block;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #1a1a1a;
+  margin-bottom: 4px;
+}
+.asm-prob-num {
+  font-family: 'Lexend', sans-serif;
+  font-weight: 700;
+  font-size: 11px;
+  color: #1c4587;
+  margin-right: 4px;
+}
+.asm-tag-word {
+  font-family: 'Lexend', sans-serif;
+  font-weight: 700;
+  font-size: 11px;
+  color: #1c4587;
+  margin-right: 4px;
+}
+.sol-text {
+  font-family: 'Roboto', sans-serif;
+  font-size: 11px;
+  font-weight: 400;
+  color: #1a1a1a;
+}
+
+/* ── Bullet list inside sol-text ─────────────────────────────────── */
+.sol-text ul {
+  margin: 2px 0 2px 14px;
+  padding: 0;
+}
+.sol-text ul li {
+  font-size: 11px;
+  line-height: 1.55;
+  color: #1a1a1a;
+  margin-bottom: 1px;
+}
+.asm-section-title {
+  font-family: 'Lexend', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  color: #c0392b;
+  margin-bottom: 3px;
+  margin-top: 2px;
+}
+
+
+/* ── Continuation label ──────────────────────────────────────────── */
+.asm-continued-label {
+  font-family: 'Roboto', sans-serif;
+  font-size: 9px;
+  font-style: italic;
+  color: #aaa;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* ── Lesson-break label (screen only) ────────────────────────────── */
+.asm-lesson-break {
+  font-size: 11px;
+  font-weight: 700;
+  color: #888;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  border-top: 2px solid #e8a020;
+  padding-top: 6px;
+  width: 8.5in;
+  font-family: 'Roboto', sans-serif;
+}
+
+/* ── Mapping panel ───────────────────────────────────────────────── */
+#mapping-panel {
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  padding: 16px 20px;
+  width: 8.5in;
+  box-sizing: border-box;
+}
+#mapping-panel h3 {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1e3a5f;
+  margin-bottom: 10px;
+}
+.mapping-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.mapping-row label { width: 80px; color: #555; font-family: 'Roboto', sans-serif; }
+.mapping-row span  { color: #888; font-family: 'Roboto', sans-serif; }
+.mapping-row input {
+  width: 60px; padding: 3px 6px; border: 1px solid #d0d0d0;
+  border-radius: 3px; font-size: 12px; font-family: 'Roboto', sans-serif;
+}
+#btn-apply-mapping {
+  margin-top: 10px; background: #1e3a5f; color: #fff; border: none;
+  padding: 7px 16px; border-radius: 4px; font-size: 12px;
+  font-weight: 700; cursor: pointer; font-family: 'Roboto', sans-serif;
+}
+#btn-apply-mapping:hover { background: #2a4f7c; }
+
+/* ── Print ───────────────────────────────────────────────────────── */
+@media print {
+  #toolbar, #mapping-panel, .asm-lesson-break { display: none !important; }
+  #canvas { margin: 0; padding: 0; gap: 0; background: none; }
+  .asm-page {
+    box-shadow: none;
+    page-break-after: always;
+    break-after: page;
+    width: 8.5in !important;
+    height: 11in !important;
+  }
+  .asm-cell img {
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: fill !important;
+    display: block !important;
+    border: 1px solid #c8d0dc;
+    border-radius: 3px;
+  }
+  .asm-cell canvas { display: none !important; }
+  @page { size: letter portrait; margin: 0; }
+}
+</style>
+</head>
+<body>
+
+<div id="toolbar">
+  <span class="title">Solutions Assembler</span>
+  <div class="tb-sep"></div>
+  <input type="text" id="unit-title-input" placeholder="Unit title e.g. Unit 2: Place Value"
+    style="font-size:12px; padding:4px 8px; border-radius:4px; border:1px solid rgba(255,255,255,.3); background:rgba(255,255,255,.15); color:#fff; width:220px;">
+  <div class="tb-sep"></div>
+  <input type="text" id="doc-url-input"
+    placeholder="Paste Google Doc URL"
+    style="font-size:12px; padding:4px 8px; border-radius:4px; border:1px solid rgba(255,255,255,.3); background:rgba(255,255,255,.15); color:#fff; width:280px;">
+  <button class="tb-btn" id="btn-load-doc">Load Doc</button>
+  <button id="btn-load-text" style="background:none;border:none;color:rgba(255,255,255,.55);font-size:11px;cursor:pointer;padding:0 4px;text-decoration:underline;font-family:'Roboto',sans-serif;">or .txt file</button>
+  <button class="tb-btn upload-pdf" id="btn-load-pdf">↑ Load answer key PDF</button>
+  <div class="tb-spacer"></div>
+  <span class="autosave-status" id="asm-status"></span>
+  <button class="tb-btn print-btn" id="btn-print">Print / Save PDF</button>
+</div>
+
+<input type="file" id="file-text" accept=".txt,text/plain" style="display:none">
+<input type="file" id="file-pdf"  accept=".pdf,application/pdf" style="display:none">
+
+<div id="canvas"></div>
+
+<script type="module" src="assembler.js"></script>
+</body>
+</html>

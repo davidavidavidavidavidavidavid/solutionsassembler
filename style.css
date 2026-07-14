@@ -68,9 +68,14 @@ body.view-online .overflow-bar{display:none!important}
 .upload-btn{pointer-events:all;background:#1e3a5f;color:#fff;border:none;padding:7px 16px;border-radius:5px;font-size:12px;font-family:'Roboto',sans-serif;font-weight:500;cursor:pointer}
 .upload-btn:hover{background:#2a4f7c}
 .file-input{display:none}
+.thumb-drag-handle{position:absolute;top:4px;left:4px;width:18px;height:18px;background:rgba(0,0,0,.45);color:#fff;border-radius:3px;cursor:grab;display:none;align-items:center;justify-content:center;font-size:11px;z-index:5;user-select:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.thumb-cell.has-image .thumb-drag-handle{display:flex}
+.thumb-drag-handle:active{cursor:grabbing}
+.thumb-cell.thumb-dragging{opacity:.4}
+.thumb-cell.thumb-drag-over{outline:2px solid #1e3a5f;outline-offset:-2px}
 .remove-img{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.5);color:#fff;border:none;border-radius:50%;width:22px;height:22px;font-size:12px;cursor:pointer;display:none;align-items:center;justify-content:center;z-index:10}
 .thumb-cell.has-image .remove-img{display:flex}
-.thumb-cell.has-image .upload-prompt,.thumb-cell.has-pdf-rendered .upload-prompt{display:none}
+.thumb-cell.has-image .upload-prompt{display:none}
 
 /* ── solutions cell ── */
 .sol-cell{overflow:visible;min-height:0;display:flex;flex-direction:column;padding:0.1in 0.18in 0.12in 0.15in;background:#fff;gap:0;position:relative}
@@ -89,7 +94,7 @@ body.view-online .overflow-bar{display:none!important}
 .layout-3up .thumb-cell-1{grid-area:1/2/2/3}
 .layout-3up .thumb-cell-2{grid-area:2/1/3/2}
 .layout-3up .thumb-cell-3{display:none}
-.layout-3up .sol-cell{grid-area:2/2/3/3;padding:8px}
+.layout-3up .sol-cell{grid-area:2/2/3/3;padding:8px !important}
 .layout-3up .sol-blocks{gap:6px}
 .layout-3up .sol-text{font-size:11px}
 
@@ -227,7 +232,7 @@ body.view-online .overflow-bar{display:none!important}
 body.view-online .q-group.print-off .print-off-badge{display:block}
 
 /* ── individual entry ── */
-.sol-entry{position:relative}
+.sol-entry{position:relative;display:flex;flex-direction:column}
 .sol-entry:hover .entry-actions,.st-block:hover .entry-actions{display:flex}
 .entry-actions{display:none;position:absolute;top:0;right:0;gap:4px}
 .ea-btn{background:none;border:none;cursor:pointer;font-size:12px;color:#bbb;padding:0 2px;line-height:1}
@@ -235,7 +240,7 @@ body.view-online .q-group.print-off .print-off-badge{display:block}
 .ea-btn.del:hover{color:#991b1b}
 
 /* type tags — pill shape */
-.type-tag{display:inline-block;font-size:8px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;padding:2px 7px;border-radius:10px;margin-bottom:2px}
+.type-tag{display:inline-block;font-size:8px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;padding:2px 7px;border-radius:3px;margin-bottom:2px;align-self:flex-start}
 .tag-full-solution{background:#1a2744;color:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .tag-look-out{background:#f59e0b;color:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .tag-connections{background:#22c55e;color:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -400,7 +405,7 @@ body.view-online .q-group.print-off .print-off-badge{display:block}
   .sheet{overflow:hidden!important}
   #toolbar,#bottom-btns,.entry-actions,
   .remove-img,.upload-btn,.drag-handle,
-  .sheet-drag-handle,.insert-zone,.sheet-del-wrap,
+  .thumb-drag-handle,.sheet-drag-handle,.insert-zone,.sheet-del-wrap,
   .ll-edit,.ll-delete,.ll-edit-form,.q-group-toggle,
   .batex-zoom-bar,.layout-picker,.app-toast,.sol-sidebar{display:none!important}
   .q-group.print-off{display:none!important}

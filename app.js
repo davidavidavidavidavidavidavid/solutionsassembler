@@ -49,13 +49,11 @@ const state = {
   unit: '',
   viewMode: 'print',
   currentLesson: { num: '1', name: '' },
-  pdfPages: [], // flat ordered array of base64 JPEGs, one per uploaded PDF page
   items: []
   // item types:
   //   { type:'lesson-label', id, num, name }
   //   { type:'sheet', id, lesson:{num,name}, layout, sectionTitle,
-  //     images:[null×4] (manual uploads), entries:[], printToggles:{} }
-  //   Sheet also carries _pdfSlots:[null×4] at runtime (not persisted)
+  //     images:[null×4], entries:[], printToggles:{} }
   // entry: { id, num, type, customLabel, body, diag, areaModel:{a,b}|null, batexCode:str|null, batexDataUrl:str|null, zoomLevel:number|null }
 };
 
@@ -85,17 +83,10 @@ function setAutosaveStatus(msg) {
   if (el) el.textContent = msg;
 }
 
-// ── Persistence: serialise (strip runtime-only _pdfSlots) ─────────────────
+// ── Persistence: serialise ────────────────────────────────────────────────
 
 function stateForSave() {
-  return {
-    ...state,
-    items: state.items.map(item => {
-      if (item.type !== 'sheet') return item;
-      const { _pdfSlots, ...rest } = item;
-      return rest;
-    })
-  };
+  return state;
 }
 
 // ── Persistence: save ─────────────────────────────────────────────────────
@@ -133,19 +124,16 @@ function applyState(data) {
   state.unit          = data.unit          ?? '';
   state.viewMode      = data.viewMode      ?? 'print';
   state.currentLesson = data.currentLesson ?? { num: '1', name: '' };
-  state.pdfPages      = data.pdfPages      ?? [];
   state.items         = data.items         ?? [];
   state.items.forEach(item => {
     if (item.type !== 'sheet') return;
     if (!item.printToggles) item.printToggles = {};
-    // Migrate old single-image field to multi-slot array
     if (!item.images) item.images = [item.image ?? null, null, null, null];
     if (!item.layout) item.layout = '2-up';
-    // Remove stale per-sheet pdf page numbers (no longer used)
     delete item.pdfPage;
     delete item.pdfPages;
     delete item.imageAR;
-    item._pdfSlots = [null, null, null, null];
+    delete item._pdfSlots; // clean up legacy saves
     if (!item.comments) item.comments = [];
     item.entries?.forEach(e => {
       if (e.type && e.type !== 'section-title') e.type = migrateEntryType(e.type);
@@ -155,7 +143,6 @@ function applyState(data) {
   document.getElementById('unit-input').value = state.unit;
   applyViewMode(state.viewMode, false);
   renderCanvas();
-  if (state.pdfPages.length) recomputePdfAssignments();
 }
 
 function loadFromLocalStorage() {
@@ -200,11 +187,10 @@ async function handlePdfUpload(file) {
     const pdfDoc   = await pdfjsLib.getDocument({ data: bytes }).promise;
     const numPages = pdfDoc.numPages;
 
-    // Extract every page to a JPEG data URL upfront
     const newImages = [];
     for (let p = 1; p <= numPages; p++) {
       showLoading(`Extracting page ${p} of ${numPages}…`);
-      await new Promise(r => setTimeout(r, 0)); // yield so browser can repaint
+      await new Promise(r => setTimeout(r, 0));
       const page     = await pdfDoc.getPage(p);
       const viewport = page.getViewport({ scale: 1.5 });
       const cvs      = document.createElement('canvas');
@@ -215,9 +201,41 @@ async function handlePdfUpload(file) {
     }
     await pdfDoc.destroy();
 
-    // Append to flat document-level array and recompute
-    state.pdfPages.push(...newImages);
-    const pagesAdded = recomputePdfAssignments();
+    // Distribute pages into sheets' images[] arrays directly
+    let pdfIdx = 0;
+    const sheets = state.items.filter(i => i.type === 'sheet');
+
+    for (const sheet of sheets) {
+      if (pdfIdx >= newImages.length) break;
+      const slots = THUMB_SLOTS[sheet.layout || '2-up'];
+      for (const slot of slots) {
+        if (pdfIdx < newImages.length && !sheet.images[slot]) {
+          sheet.images[slot] = newImages[pdfIdx++];
+        }
+      }
+    }
+
+    // Overflow: create new sheets appended to end of document
+    let pagesAdded = 0;
+    while (pdfIdx < newImages.length) {
+      const lastSheet = state.items.filter(i => i.type === 'sheet').slice(-1)[0];
+      const lesson = lastSheet ? { ...lastSheet.lesson } : { ...state.currentLesson };
+      const id = nextId('sheet');
+      const newSheet = makeBlankSheetItem(id, lesson);
+      state.items.push(newSheet);
+      appendSheetEl(newSheet);
+      appendGapZone(id);
+      pagesAdded++;
+      const slots = THUMB_SLOTS[newSheet.layout || '2-up'];
+      for (const slot of slots) {
+        if (pdfIdx < newImages.length) newSheet.images[slot] = newImages[pdfIdx++];
+      }
+    }
+
+    // Refresh DOM for all sheets
+    state.items.filter(i => i.type === 'sheet').forEach(s => {
+      for (let sl = 0; sl < 4; sl++) rebuildThumbCell(s.id, sl, s);
+    });
 
     hideLoading();
     showToast(
@@ -225,10 +243,9 @@ async function handlePdfUpload(file) {
       (pagesAdded ? ` · ${pagesAdded} new document page${pagesAdded !== 1 ? 's' : ''} created` : '')
     );
 
-    // Scroll to the first sheet that received any of the newly added pages
-    const sheets = state.items.filter(i => i.type === 'sheet');
     const newSet = new Set(newImages);
-    const firstNew = sheets.find(s => s._pdfSlots?.some(d => newSet.has(d)));
+    const firstNew = state.items.filter(i => i.type === 'sheet')
+      .find(s => s.images.some(img => img && newSet.has(img)));
     (firstNew ? document.getElementById(firstNew.id) : null)
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
@@ -296,8 +313,7 @@ function makeBlankSheetItem(id, lesson, layout = '2-up') {
     lesson: { ...lesson },
     layout,
     sectionTitle: '',
-    images: [null, null, null, null],  // manual uploads only; not PDF-derived
-    _pdfSlots: [null, null, null, null], // runtime only, not persisted
+    images: [null, null, null, null],
     entries: [],
     printToggles: {},
     comments: []
@@ -336,7 +352,7 @@ function buildHeaderText(sheetItem) {
   const { num, name } = sheetItem.lesson;
   const lPart  = name ? ` · Lesson ${num} · ${name}` : ` · Lesson ${num}`;
   const sPart  = sheetItem.sectionTitle ? ` · ${sheetItem.sectionTitle}` : '';
-  return `Unit ${unit}${lPart}${sPart} · Teacher notes`;
+  return `Unit ${unit}${lPart}${sPart} · Teacher Notes`;
 }
 
 function updateSheetHeader(sheetItem) {
@@ -497,6 +513,7 @@ function appendSheetEl(item) {
 
   function thumbCellHtml(slot) {
     return `<div class="thumb-cell thumb-cell-${slot}" id="frame-${slot}-${item.id}">
+      <div class="thumb-drag-handle" title="Drag to reorder">⠿</div>
       <div class="upload-prompt">
         <div class="big-icon">📄</div>
         <p>No image uploaded</p>
@@ -597,12 +614,45 @@ function appendSheetEl(item) {
     fileInput.addEventListener('change', e => loadImage(item.id, slot, e.target));
     cell.querySelector('.remove-img').addEventListener('click', () => removeImage(item.id, slot));
     cell.addEventListener('contextmenu', e => {
-      const hasPdf    = !!item._pdfSlots?.[slot];
-      const hasManual = !!item.images?.[slot];
-      if (hasPdf || hasManual) {
+      if (item.images?.[slot]) {
         e.preventDefault();
-        showCellContextMenu(e, item.id, slot, hasPdf ? 'pdf' : 'manual');
+        showCellContextMenu(e, item.id, slot);
       }
+    });
+
+    // ── Thumbnail drag-and-drop ──
+    cell.addEventListener('dragstart', e => {
+      if (!getSheetItem(item.id)?.images[slot]) { e.preventDefault(); return; }
+      thumbDragSrc = { sheetId: item.id, slot };
+      cell.classList.add('thumb-dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.stopPropagation();
+    });
+    cell.addEventListener('dragend', () => {
+      cell.classList.remove('thumb-dragging');
+      document.querySelectorAll('.thumb-drag-over').forEach(el => el.classList.remove('thumb-drag-over'));
+      thumbDragSrc = null;
+    });
+    cell.addEventListener('dragover', e => {
+      if (!thumbDragSrc) return;
+      e.preventDefault(); e.stopPropagation();
+      cell.classList.add('thumb-drag-over');
+    });
+    cell.addEventListener('dragleave', () => cell.classList.remove('thumb-drag-over'));
+    cell.addEventListener('drop', e => {
+      e.preventDefault(); e.stopPropagation();
+      cell.classList.remove('thumb-drag-over');
+      if (!thumbDragSrc) return;
+      const src = thumbDragSrc; thumbDragSrc = null;
+      if (src.sheetId === item.id && src.slot === slot) return;
+      const srcItem = getSheetItem(src.sheetId);
+      const dstItem = getSheetItem(item.id);
+      if (!srcItem || !dstItem) return;
+      [srcItem.images[src.slot], dstItem.images[slot]] = [dstItem.images[slot], srcItem.images[src.slot]];
+      reflowLessonImages(src.sheetId);
+      const sameLessson = getLessonGroupForSheet(src.sheetId).some(s => s.id === item.id);
+      if (!sameLessson) reflowLessonImages(item.id);
+      scheduleAutosave();
     });
   }
 
@@ -684,14 +734,11 @@ function insertLessonBreak(afterItemId, num, name) {
 }
 
 function insertBlankPage(afterItemId) {
-  const idx = state.items.findIndex(i => i.id === afterItemId);
-  if (idx === -1) return;
   const lesson = getLessonForPosition(afterItemId);
   const id   = nextId('sheet');
   const item = makeBlankSheetItem(id, lesson);
-  state.items.splice(idx + 1, 0, item);
-  renderCanvas();
-  if (state.pdfPages.length) recomputePdfAssignments();
+  insertSheetAfter(afterItemId, item);
+  reflowLessonImages(id);
   document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   scheduleAutosave();
 }
@@ -723,23 +770,30 @@ function deleteLessonLabel(labelId) {
 }
 
 function deletePage(sheetId) {
-  const idx = state.items.findIndex(i => i.id === sheetId);
-  if (idx === -1) return;
+  const group = getLessonGroupForSheet(sheetId);
 
-  // Remove PDF pages belonging to this sheet from the flat array
-  if (state.pdfPages.length) {
-    const { start, count } = getPdfRangeForSheet(sheetId);
-    if (count > 0) state.pdfPages.splice(start, count);
+  // Collect all lesson images before removal so they can be redistributed
+  const rescued = [];
+  for (const sheet of group) {
+    for (const slot of THUMB_SLOTS[sheet.layout || '2-up']) {
+      if (sheet.images[slot]) rescued.push(sheet.images[slot]);
+    }
   }
 
+  const idx = state.items.findIndex(i => i.id === sheetId);
+  if (idx === -1) return;
   state.items.splice(idx, 1);
+
   const sheetDomEl = document.getElementById(sheetId);
   const sheetWrap = sheetDomEl?.parentElement?.classList.contains('sheet-and-sidebar')
     ? sheetDomEl.parentElement : sheetDomEl;
   sheetWrap?.remove();
   document.getElementById('gap-after-' + sheetId)?.remove();
+
+  const remaining = group.filter(s => s.id !== sheetId);
+  if (remaining.length > 0) reflowLessonGroup(remaining, rescued);
+
   state.items.filter(i => i.type === 'sheet').forEach(updateSheetHeader);
-  if (state.pdfPages.length) recomputePdfAssignments();
   scheduleAutosave();
 }
 
@@ -752,7 +806,6 @@ function addPage(lessonOverride) {
   state.items.push(item);
   appendSheetEl(item);
   appendGapZone(id);
-  if (state.pdfPages.length) recomputePdfAssignments();
   document.getElementById(id).scrollIntoView({ behavior: 'smooth', block: 'center' });
   scheduleAutosave();
 }
@@ -1164,12 +1217,10 @@ function rebuildThumbCell(sheetId, slot, item) {
   const cell = document.getElementById(`frame-${slot}-${sheetId}`);
   if (!cell) return;
   cell.querySelector('.img-frame')?.remove();
-  cell.classList.remove('has-image', 'has-pdf-rendered');
+  cell.classList.remove('has-image');
   const uploadPrompt = cell.querySelector('.upload-prompt');
 
-  const manualSrc = item?.images?.[slot];
-  const pdfSrc    = item?._pdfSlots?.[slot];
-  const src = manualSrc || pdfSrc;
+  const src = item?.images?.[slot];
 
   if (src) {
     const frame = document.createElement('div');
@@ -1179,15 +1230,98 @@ function rebuildThumbCell(sheetId, slot, item) {
     img.src = src;
     frame.appendChild(img);
     cell.insertBefore(frame, cell.querySelector('.remove-img'));
-    if (manualSrc) {
-      cell.classList.add('has-image');
-    } else {
-      cell.classList.add('has-pdf-rendered');
-    }
+    cell.classList.add('has-image');
+    cell.draggable = true;
     if (uploadPrompt) uploadPrompt.style.display = 'none';
   } else {
+    cell.draggable = false;
     if (uploadPrompt) uploadPrompt.style.display = '';
   }
+}
+
+// ── Lesson group helpers ──────────────────────────────────────────────────
+
+function getLessonGroupForSheet(sheetId) {
+  const items = state.items;
+  let groupStart = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].type === 'lesson-label') groupStart = i + 1;
+    if (items[i].id === sheetId) {
+      const sheets = [];
+      for (let j = groupStart; j < items.length; j++) {
+        if (items[j].type === 'lesson-label') break;
+        if (items[j].type === 'sheet') sheets.push(items[j]);
+      }
+      return sheets;
+    }
+  }
+  return [];
+}
+
+function getNextSheetInLesson(sheetId) {
+  const group = getLessonGroupForSheet(sheetId);
+  const idx = group.findIndex(s => s.id === sheetId);
+  return (idx !== -1 && idx < group.length - 1) ? group[idx + 1] : null;
+}
+
+// ── Mid-document sheet insertion ──────────────────────────────────────────
+
+function insertSheetAfter(afterItemId, newItem) {
+  const idx = state.items.findIndex(i => i.id === afterItemId);
+  if (idx === -1) return;
+  state.items.splice(idx + 1, 0, newItem);
+
+  appendSheetEl(newItem);
+  appendGapZone(newItem.id);
+
+  // Move the newly appended wrapper+gap to sit after afterItemId's gap zone
+  const afterGap = document.getElementById('gap-after-' + afterItemId);
+  const wrapper  = document.getElementById(newItem.id)?.closest('.sheet-and-sidebar');
+  const newGap   = document.getElementById('gap-after-' + newItem.id);
+  if (afterGap && wrapper && newGap) afterGap.after(wrapper, newGap);
+
+  state.items.filter(i => i.type === 'sheet').forEach(updateSheetHeader);
+}
+
+// ── Image reflow (lesson-bounded) ─────────────────────────────────────────
+
+// Redistribute images across a lesson group in sequence order.
+// Pass preImages to supply images that are not yet in the group's sheets
+// (e.g. rescued from a page about to be deleted).
+function reflowLessonGroup(group, preImages) {
+  if (!group.length) return;
+  const all = preImages ? [...preImages] : [];
+  if (!preImages) {
+    for (const sheet of group) {
+      for (const slot of THUMB_SLOTS[sheet.layout || '2-up']) {
+        if (sheet.images[slot]) all.push(sheet.images[slot]);
+      }
+    }
+  }
+  for (const sheet of group) sheet.images = [null, null, null, null];
+  let idx = 0;
+  for (const sheet of group) {
+    for (const slot of THUMB_SLOTS[sheet.layout || '2-up']) {
+      if (idx < all.length) sheet.images[slot] = all[idx++];
+    }
+  }
+  while (idx < all.length) {
+    const last = group[group.length - 1];
+    const id = nextId('sheet');
+    const overflow = makeBlankSheetItem(id, last.lesson, '2-up');
+    insertSheetAfter(last.id, overflow);
+    group.push(overflow);
+    for (const slot of THUMB_SLOTS['2-up']) {
+      if (idx < all.length) overflow.images[slot] = all[idx++];
+    }
+  }
+  for (const sheet of group) {
+    for (let s = 0; s < 4; s++) rebuildThumbCell(sheet.id, s, sheet);
+  }
+}
+
+function reflowLessonImages(sheetId) {
+  reflowLessonGroup(getLessonGroupForSheet(sheetId));
 }
 
 // ── Layout switching ──────────────────────────────────────────────────────
@@ -1198,7 +1332,6 @@ function setLayout(sheetId, newLayout) {
 
   item.layout = newLayout;
 
-  // Update layout class + active button on this sheet
   const sheetEl = document.getElementById(sheetId);
   if (sheetEl) {
     ['4up','3up','2up','1up'].forEach(m => sheetEl.classList.remove('layout-' + m));
@@ -1213,112 +1346,22 @@ function setLayout(sheetId, newLayout) {
     });
   }
 
-  // Recompute PDF assignments across ALL document pages (handles overflow + pull-forward)
-  const pagesAdded = recomputePdfAssignments();
-  if (pagesAdded > 0) {
-    showToast(`${pagesAdded} page${pagesAdded !== 1 ? 's' : ''} added to fit PDF content`);
-  }
-
+  reflowLessonImages(sheetId);
   scheduleAutosave();
-}
-
-// ── PDF assignment recompute ──────────────────────────────────────────────
-// Walks state.pdfPages[] consecutively through all thumbnail slots across
-// all document pages in order. Creates new pages if there are more PDF pages
-// than available slots. Updates _pdfSlots on every sheet and refreshes DOM.
-
-function recomputePdfAssignments() {
-  const sheets = state.items.filter(i => i.type === 'sheet');
-  let pdfIdx = 0;
-
-  // Clear all computed PDF slots
-  sheets.forEach(s => { s._pdfSlots = [null, null, null, null]; });
-
-  // First pass: fill existing sheets
-  for (const sheet of sheets) {
-    const slots = THUMB_SLOTS[sheet.layout || '2-up'];
-    for (const slot of slots) {
-      if (pdfIdx < state.pdfPages.length) {
-        sheet._pdfSlots[slot] = state.pdfPages[pdfIdx++];
-      }
-    }
-  }
-
-  // Second pass: create new sheets for overflow PDF pages
-  let pagesAdded = 0;
-  while (pdfIdx < state.pdfPages.length) {
-    const lastSheet = sheets[sheets.length - 1];
-    const lesson = lastSheet ? { ...lastSheet.lesson } : { ...state.currentLesson };
-    const id = nextId('sheet');
-    const newSheet = makeBlankSheetItem(id, lesson);
-    state.items.push(newSheet);
-    sheets.push(newSheet);
-    appendSheetEl(newSheet);
-    appendGapZone(id);
-    pagesAdded++;
-
-    const slots = THUMB_SLOTS[newSheet.layout || '2-up'];
-    for (const slot of slots) {
-      if (pdfIdx < state.pdfPages.length) {
-        newSheet._pdfSlots[slot] = state.pdfPages[pdfIdx++];
-      }
-    }
-  }
-
-  // Update DOM for every sheet
-  for (const sheet of sheets) {
-    for (let s = 0; s < 4; s++) rebuildThumbCell(sheet.id, s, sheet);
-  }
-
-  return pagesAdded;
-}
-
-// ── PDF range helpers ─────────────────────────────────────────────────────
-
-// Returns { start, count } — the slice of state.pdfPages[] assigned to sheetId.
-function getPdfRangeForSheet(sheetId) {
-  let pdfIdx = 0;
-  for (const sheet of state.items.filter(i => i.type === 'sheet')) {
-    const slots = THUMB_SLOTS[sheet.layout || '2-up'];
-    const start = pdfIdx;
-    for (const s of slots) {
-      if (pdfIdx < state.pdfPages.length) pdfIdx++;
-    }
-    if (sheet.id === sheetId) return { start, count: pdfIdx - start };
-  }
-  return { start: 0, count: 0 };
-}
-
-// Returns the index into state.pdfPages[] for a specific sheet+slot, or -1.
-function getPdfIndexForSlot(sheetId, slot) {
-  let pdfIdx = 0;
-  for (const sheet of state.items.filter(i => i.type === 'sheet')) {
-    const slots = THUMB_SLOTS[sheet.layout || '2-up'];
-    for (const s of slots) {
-      if (pdfIdx >= state.pdfPages.length) return -1;
-      if (sheet.id === sheetId && s === slot) return pdfIdx;
-      pdfIdx++;
-    }
-  }
-  return -1;
 }
 
 // ── Cell context menu ─────────────────────────────────────────────────────
 
+let thumbDragSrc = null; // { sheetId, slot }
+
 let _ctxSheetId = null;
 let _ctxSlot    = null;
-let _ctxType    = null;
 
-function showCellContextMenu(e, sheetId, slot, ctxType = 'pdf') {
+function showCellContextMenu(e, sheetId, slot) {
   _ctxSheetId = sheetId;
   _ctxSlot    = slot;
-  _ctxType    = ctxType;
   const menu = document.getElementById('cell-ctx-menu');
   if (!menu) return;
-  const replaceItem = document.getElementById('ctx-replace');
-  const ctxSep = menu.querySelector('.ctx-sep');
-  if (replaceItem) replaceItem.style.display = ctxType === 'pdf' ? '' : 'none';
-  if (ctxSep)      ctxSep.style.display      = ctxType === 'pdf' ? '' : 'none';
   menu.style.left = e.clientX + 'px';
   menu.style.top  = e.clientY + 'px';
   menu.classList.add('show');
@@ -1328,39 +1371,19 @@ function hideCellContextMenu() {
   document.getElementById('cell-ctx-menu')?.classList.remove('show');
   _ctxSheetId = null;
   _ctxSlot    = null;
-  _ctxType    = null;
 }
 
 function removeImageFromCell() {
-  if (_ctxType === 'pdf') {
-    const pdfIdx = getPdfIndexForSlot(_ctxSheetId, _ctxSlot);
-    hideCellContextMenu();
-    if (pdfIdx < 0) return;
-    state.pdfPages.splice(pdfIdx, 1);
-    recomputePdfAssignments();
-    scheduleAutosave();
-  } else {
-    const sheetId = _ctxSheetId, slot = _ctxSlot;
-    hideCellContextMenu();
-    removeImage(sheetId, slot);
-  }
+  const sheetId = _ctxSheetId, slot = _ctxSlot;
+  hideCellContextMenu();
+  if (sheetId && slot != null) removeImage(sheetId, slot);
 }
 
-function removePdfPage() {
-  const pdfIdx = getPdfIndexForSlot(_ctxSheetId, _ctxSlot);
+function replaceImage() {
+  const sheetId = _ctxSheetId, slot = _ctxSlot;
   hideCellContextMenu();
-  if (pdfIdx < 0) return;
-  state.pdfPages.splice(pdfIdx, 1);
-  recomputePdfAssignments();
-  scheduleAutosave();
-}
-
-function replacePdfPage() {
-  const sheetId = _ctxSheetId;
-  const slot    = _ctxSlot;
-  hideCellContextMenu();
-  const pdfIdx = getPdfIndexForSlot(sheetId, slot);
-  if (pdfIdx < 0) return;
+  const item = getSheetItem(sheetId);
+  if (!item) return;
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/*';
@@ -1369,8 +1392,8 @@ function replacePdfPage() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = ev => {
-      state.pdfPages[pdfIdx] = ev.target.result;
-      recomputePdfAssignments();
+      item.images[slot] = ev.target.result;
+      rebuildThumbCell(sheetId, slot, item);
       scheduleAutosave();
     };
     reader.readAsDataURL(file);
@@ -1464,7 +1487,7 @@ function removeImage(sheetId, slot) {
   item.images[slot] = null;
   const fi = document.getElementById(`file-${slot}-${sheetId}`);
   if (fi) fi.value = '';
-  rebuildThumbCell(sheetId, slot, item);
+  reflowLessonImages(sheetId);
   scheduleAutosave();
 }
 
@@ -1830,7 +1853,7 @@ function init() {
 
   // ── Context menu ──
   document.getElementById('ctx-remove')?.addEventListener('click', removeImageFromCell);
-  document.getElementById('ctx-replace')?.addEventListener('click', replacePdfPage);
+  document.getElementById('ctx-replace')?.addEventListener('click', replaceImage);
   document.addEventListener('click', e => {
     const menu = document.getElementById('cell-ctx-menu');
     if (menu && !menu.contains(e.target)) hideCellContextMenu();
@@ -2010,7 +2033,17 @@ function parseCsvRows(text) {
   const firstLower = rows[0].map(c => c.toLowerCase());
   if (HEADER_WORDS.some(w => firstLower.includes(w))) rows.shift();
 
-  return rows;
+  // Merge continuation lines (multi-line TSV cells have < 3 tab-columns)
+  const merged = [];
+  for (const row of rows) {
+    if (merged.length > 0 && row.length < 3) {
+      merged[merged.length - 1][3] = ((merged[merged.length - 1][3] || '') + ' ' + row.join(' ')).trim();
+    } else {
+      merged.push(row);
+    }
+  }
+
+  return merged;
 }
 
 function rowsToEntries(rows) {
@@ -2029,10 +2062,27 @@ function rowsToEntries(rows) {
 
     const code = batexCode.trim() || null;
     const rawType = type.trim();
+    const CSV_LABEL_MAP = {
+      'full solution': 'full-solution',
+      'look out':      'look-out',
+      'connections':   'connections',
+      'prompt':        'prompt',
+      'custom':        'custom',
+    };
+    const typeLower = rawType.toLowerCase();
+    let resolvedType;
+    if (!rawType) {
+      resolvedType = 'full-solution';
+    } else if (CSV_LABEL_MAP[typeLower] !== undefined) {
+      resolvedType = CSV_LABEL_MAP[typeLower];
+    } else {
+      const m = migrateEntryType(typeLower);
+      resolvedType = (m === 'custom') ? 'full-solution' : m;
+    }
     entries.push({
       id: nextId('e'),
       num:         num.trim(),
-      type:        rawType ? migrateEntryType(rawType) : 'full-solution',
+      type:        resolvedType,
       customLabel: '',
       body:        body.trim(),
       diag:        '',
